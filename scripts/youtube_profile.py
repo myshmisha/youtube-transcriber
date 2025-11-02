@@ -139,6 +139,31 @@ def _handle_challenge(page, initial_code: Optional[str] = None) -> bool:
     return False
 
 
+def _already_authenticated(page) -> bool:
+    return "youtube.com" in page.url and "ServiceLogin" not in page.url
+
+
+def _maybe_pick_account(page, email: str) -> Optional[str]:
+    account_selectors = (
+        f"div[data-identifier='{email}']",
+        f"li[data-identifier='{email}']",
+        f"div[role='link'][data-identifier='{email}']",
+        "div[data-identifier]",
+    )
+    for selector in account_selectors:
+        try:
+            page.wait_for_selector(selector, timeout=3000)
+            page.click(selector)
+            page.wait_for_timeout(500)
+            return "selected"
+        except PlaywrightTimeout:  # type: ignore
+            continue
+    if _click_if_present(page, "button:has-text('Use another account')", timeout=2000):
+        page.wait_for_timeout(500)
+        return "prompt"
+    return None
+
+
 def command_login(email: Optional[str], password: Optional[str], otp: Optional[str], headless: bool) -> None:
     email = email or input("Google account email: ").strip()
     if not email:
@@ -155,12 +180,32 @@ def command_login(email: Optional[str], password: Optional[str], otp: Optional[s
     try:
         page.goto(YT_LOGIN_URL, wait_until="domcontentloaded")
 
+        if _already_authenticated(page):
+            context.storage_state(path=str(COOKIE_FILE))
+            print("Already signed in. Cookies refreshed.")
+            return
+
         if _click_if_present(page, "button:has-text('Accept all')") or _click_if_present(
             page, "button:has-text('I agree')"
         ):
             page.wait_for_timeout(500)
 
-        _fill_and_submit(page, "input[type='email']", email, "#identifierNext")
+        account_state = _maybe_pick_account(page, email)
+        if account_state != "selected":
+            try:
+                _fill_and_submit(
+                    page,
+                    "input[type='email']:not([aria-hidden='true']):not([tabindex='-1'])",
+                    email,
+                    "#identifierNext",
+                )
+            except PlaywrightTimeout:  # type: ignore
+                _fill_and_submit(
+                    page,
+                    "input[type='email']:not([aria-hidden='true'])",
+                    email,
+                    "#identifierNext",
+                )
 
         try:
             _wait_for_selector(page, "input[type='password']:not([aria-hidden='true'])")
